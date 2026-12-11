@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Realce
+GenericName=Mejorar e interpolar vídeo
+Comment=Mejora, reescala e interpola vídeos con IA (como Topaz y Flowframes)
+Exec=realce %f
+Icon=io.github.andrew.Realce
+Terminal=false
+Categories=AudioVideo;Video;
+Keywords=topaz;flowframes;upscale;reescalar;mejorar;interpolar;fps;anime;ia;
+StartupWMClass=io.github.andrew.Realce
