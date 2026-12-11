@@ -62,7 +62,8 @@ pub struct Preview {
 pub fn probe(path: &Path) -> Result<VideoInfo, String> {
     let out = Command::new("ffprobe")
         .args(["-v", "error", "-show_entries",
-               "stream=codec_type,width,height,avg_frame_rate,r_frame_rate,nb_frames:format=duration",
+               "stream=codec_type,width,height,avg_frame_rate,r_frame_rate,nb_frames:stream_side_data=rotation\
+                :stream_tags=rotate:format=duration",
                "-of", "json"])
         .arg(path).output().map_err(|e| format!("No se pudo ejecutar ffprobe: {e}"))?;
     let json: serde_json::Value = serde_json::from_slice(&out.stdout)
@@ -80,9 +81,17 @@ pub fn probe(path: &Path) -> Result<VideoInfo, String> {
     let duration: f64 = json["format"]["duration"].as_str().and_then(|d| d.parse().ok()).unwrap_or(0.0);
     let frames = video["nb_frames"].as_str().and_then(|n| n.parse().ok())
         .unwrap_or((duration * fps).round() as u64);
+    // vídeos girados (verticales del celular): ffmpeg entrega los fotogramas ya girados
+    let rotation = video["side_data_list"].as_array().and_then(|l| l.iter().find_map(|s| s["rotation"].as_f64()))
+        .or_else(|| video["tags"]["rotate"].as_str().and_then(|r| r.parse().ok()))
+        .unwrap_or(0.0);
+    let (mut width, mut height) = (video["width"].as_u64().unwrap_or(0) as u32, video["height"].as_u64().unwrap_or(0) as u32);
+    if (rotation.abs().round() as i64) % 180 == 90 {
+        std::mem::swap(&mut width, &mut height);
+    }
     Ok(VideoInfo {
-        width: video["width"].as_u64().unwrap_or(0) as u32,
-        height: video["height"].as_u64().unwrap_or(0) as u32,
+        width,
+        height,
         fps, fps_str, frames, duration,
         has_audio: streams.iter().any(|s| s["codec_type"] == "audio"),
     })

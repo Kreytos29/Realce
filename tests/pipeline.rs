@@ -123,3 +123,18 @@ fn cancel_leaves_nothing() {
     let left = Command::new("pgrep").args(["-f", &format!("^ffmpeg.*{}", d.display())]).output().unwrap();
     assert!(left.stdout.is_empty(), "quedaron procesos: {}", String::from_utf8_lossy(&left.stdout));
 }
+
+#[test]
+fn rotated_phone_video() {
+    // vídeo con metadato de rotación (como los verticales del celular): 160x90 girado 90° = 90x160
+    let d = tmpdir("rot");
+    let src = clip(&d, "a.mp4", "160x90", 1, 10, false);
+    let rotated = d.join("rot.mp4");
+    assert!(Command::new("ffmpeg").args(["-v", "error", "-y", "-display_rotation", "90", "-i"]).arg(&src)
+        .args(["-c", "copy"]).arg(&rotated).status().unwrap().success());
+    let info = pipeline::probe(&rotated).unwrap();
+    assert_eq!((info.width, info.height), (90, 160), "probe debe dar el tamaño ya girado");
+    let out = run(&job(JobKind::Enhance, &rotated, fast_enhance())).unwrap();
+    let o = pipeline::probe(&out).unwrap();
+    assert_eq!((o.width, o.height), (90, 160));
+}
