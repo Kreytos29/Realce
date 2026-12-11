@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 pub const DEFAULT_TILE: u32 = 256;
 const OVERLAP: u32 = 12; // contexto extra por lado, en px de entrada
+const WORKERS: usize = 2; // teselas en paralelo (la gráfica no espera a la CPU)
 
 #[derive(Debug, Clone, Deserialize)]
 struct Info {
@@ -72,10 +73,9 @@ pub struct Model {
     output: CString,
     scale: u32,
     lost: u32, // px de salida que el modelo recorta en total (ambos lados)
-    lock: std::sync::Mutex<()>,
 }
 
-// ncnn permite usar la red desde otro hilo; el Mutex serializa las extracciones.
+// ncnn permite varios extractores a la vez sobre la misma red (cada uno con su comando de Vulkan).
 unsafe impl Send for Model {}
 unsafe impl Sync for Model {}
 
@@ -108,7 +108,6 @@ impl Model {
             output: CString::new(info.output).unwrap(),
             scale: 1,
             lost: 0,
-            lock: std::sync::Mutex::new(()),
         };
         unsafe {
             if ncnn_net_load_param(net, param.as_ptr()) != 0 || ncnn_net_load_model(net, bin.as_ptr()) != 0 {
@@ -133,7 +132,6 @@ impl Model {
 
     /// Ejecuta la red sobre una imagen RGB24 tal cual. Devuelve ((ancho, alto), píxeles RGB24).
     fn run(&self, rgb: &[u8], w: u32, h: u32) -> Result<((u32, u32), Vec<u8>), String> {
-        let _guard = self.lock.lock().unwrap();
         unsafe {
             let input = ncnn_mat_from_pixels(rgb.as_ptr(), NCNN_MAT_PIXEL_RGB, w as i32, h as i32, (w * 3) as i32,
                                              std::ptr::null_mut());
@@ -173,29 +171,49 @@ impl Model {
         let padded = reflect_pad(rgb, w, h, ctx);
         let pw = w + 2 * ctx;
         let (ow, oh) = (w * a, h * a);
-        let mut out = vec![0u8; (ow * oh * 3) as usize];
+        // lista de teselas (x0, y0, ancho, alto) del núcleo
+        let mut tiles = Vec::new();
         let mut y0 = 0;
         while y0 < h {
             let th = tile.min(h - y0);
             let mut x0 = 0;
             while x0 < w {
                 let tw = tile.min(w - x0);
-                // región con contexto, alineada a múltiplos de 4 (Real-CUGAN lo necesita)
-                let rw = align4(tw + 2 * ctx);
-                let rh = align4(th + 2 * ctx);
-                let region = crop_clamped(&padded, pw, h + 2 * ctx, x0, y0, rw, rh);
-                let ((rw_out, _rh_out), result) = self.run(&region, rw, rh)?;
-                // píxel de salida j ↔ entrada (j + lost/2)/a; el núcleo empieza en ctx
-                let off = a * ctx - self.lost / 2;
+                tiles.push((x0, y0, tw, th));
+                x0 += tw;
+            }
+            y0 += th;
+        }
+        let off = a * ctx - self.lost / 2;
+        let ph = h + 2 * ctx;
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        // varios hilos: mientras la gráfica procesa una tesela, la CPU prepara/copia la siguiente
+        let results: Vec<Result<Vec<(u32, u32, u32, u32, u32, Vec<u8>)>, String>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..WORKERS).map(|_| scope.spawn(|| {
+                let mut done = Vec::new();
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let Some(&(x0, y0, tw, th)) = tiles.get(i) else { break };
+                    let rw = align4(tw + 2 * ctx);
+                    let rh = align4(th + 2 * ctx);
+                    let region = crop_clamped(&padded, pw, ph, x0, y0, rw, rh);
+                    let ((rw_out, _), result) = self.run(&region, rw, rh)?;
+                    done.push((x0, y0, tw, th, rw_out, result));
+                }
+                Ok(done)
+            })).collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let mut out = vec![0u8; (ow * oh * 3) as usize];
+        for batch in results {
+            for (x0, y0, tw, th, rw_out, result) in batch? {
                 for row in 0..th * a {
                     let src = (((off + row) * rw_out + off) * 3) as usize;
                     let dst = (((y0 * a + row) * ow + x0 * a) * 3) as usize;
                     let len = (tw * a * 3) as usize;
                     out[dst..dst + len].copy_from_slice(&result[src..src + len]);
                 }
-                x0 += tw;
             }
-            y0 += th;
         }
         Ok(out)
     }
