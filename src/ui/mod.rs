@@ -454,9 +454,15 @@ fn enhance_page(st: &Rc<App>) -> gtk::Widget {
                     |s| s.denoise, |s, v| s.denoise = v));
     clean.add(&spin(st, "Arreglar compresión", "Bloques y artefactos de vídeos muy comprimidos", (0.0, 10.0, 0.1), 1,
                     |s| s.deblock, |s, v| s.deblock = v));
+    clean.add(&spin(st, "Quitar halos", "Bordes blancos alrededor de las líneas (vídeos sobre-afilados)", (0.0, 1.0, 0.05),
+                    2, |s| s.dehalo, |s, v| s.dehalo = v));
     page.add(&clean);
 
     let detail = adw::PreferencesGroup::builder().title("Detalle").description("Después de la IA").build();
+    detail.add(&spin(st, "Recuperar detalle", "Realza textura y detalle fino sin afilar los bordes (0,2–0,5)",
+                     (0.0, 1.0, 0.05), 2, |s| s.detail, |s, v| s.detail = v));
+    detail.add(&spin(st, "Mezclar original", "Devuelve algo del original para que la IA no quede «plástica» (0,1–0,3)",
+                     (0.0, 1.0, 0.05), 2, |s| s.recover_original, |s, v| s.recover_original = v));
     detail.add(&spin(st, "Nitidez", "Afilar bordes (0 = nada; 0,3–0,8 suele bastar)", (0.0, 3.0, 0.05), 2,
                      |s| s.sharpen, |s, v| s.sharpen = v));
     detail.add(&spin(st, "Quitar bandas", "Escalones en degradados (cielos, fondos lisos)", (0.0, 1.0, 0.05), 2,

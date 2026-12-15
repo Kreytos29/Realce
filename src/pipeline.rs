@@ -6,6 +6,7 @@
 //! Interpolar: `video2x -p rife` (dentro de una pseudo-terminal con `script` para leer su progreso).
 
 use crate::engine::{models_dir, Model};
+use crate::filters::{blend_original, dehalo};
 use crate::settings::{post_filters, pre_filters, target_size, EnhanceSettings, ExportSettings, InterpSettings, Codec};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -153,9 +154,15 @@ pub fn preview(path: &Path, t: f64, s: &EnhanceSettings, model: Option<&Model>) 
     let src = (info.width, info.height);
     let (tw, th) = target_size(s.scale, src);
     let before = ffmpeg_frame(path, t, &format!("scale={tw}:{th}:flags=lanczos"))?;
-    let cleaned = ffmpeg_frame(path, t, &pre_filters(s))?;
+    let mut cleaned = ffmpeg_frame(path, t, &pre_filters(s))?;
+    dehalo(&mut cleaned, src.0, src.1, s.dehalo);
     let (ai_rgb, ai_size) = match model {
-        Some(m) => (m.upscale(&cleaned, src.0, src.1)?, (src.0 * m.scale(), src.1 * m.scale())),
+        Some(m) => {
+            let size = (src.0 * m.scale(), src.1 * m.scale());
+            let mut out = m.upscale(&cleaned, src.0, src.1)?;
+            blend_original(&mut out, size.0, size.1, &cleaned, src.0, src.1, s.recover_original);
+            (out, size)
+        }
         None => (cleaned, src),
     };
     let after = ffmpeg_raw_filter(&ai_rgb, ai_size, &post_filters(s, src, ai_size))?;
@@ -264,13 +271,19 @@ fn enhance(input: &Path, output: &Path, s: &EnhanceSettings, export: &ExportSett
     });
     let model_ai = model.clone();
     let cancel_ai = cancel.clone();
+    let (halo, mix) = (s.dehalo, s.recover_original);
     let worker = std::thread::spawn(move || -> Result<(), String> {
-        for frame in raw_rx {
+        for mut frame in raw_rx {
             if cancel_ai.load(Ordering::SeqCst) {
                 break;
             }
+            dehalo(&mut frame, src.0, src.1, halo);
             let out = match &model_ai {
-                Some(m) => m.upscale(&frame, src.0, src.1)?,
+                Some(m) => {
+                    let mut up = m.upscale(&frame, src.0, src.1)?;
+                    blend_original(&mut up, ai.0, ai.1, &frame, src.0, src.1, mix);
+                    up
+                }
                 None => frame,
             };
             if done_tx.send(out).is_err() {

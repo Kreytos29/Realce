@@ -2,7 +2,8 @@
 //!
 //! Antes de la IA (limpiar la entrada): reducción de ruido (hqdn3d) y arreglo de compresión (deblock).
 //! Después de la IA: escalado final (lanczos), nitidez (unsharp), quitar bandas (deband), grano (noise)
-//! y color (eq). Un valor en su posición neutra no añade ningún filtro.
+//! y color (eq). «Quitar halos» y «Mezclar original» se aplican en Rust (ver filters.rs).
+//! Un valor en su posición neutra no añade ningún filtro.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -18,6 +19,7 @@ pub enum ScaleMode {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)] // los presets viejos (sin los campos nuevos) siguen cargando
 pub struct EnhanceSettings {
     /// id del modelo en ~/.local/share/realce/models; None = sin IA (solo filtros).
     pub model: Option<String>,
@@ -31,6 +33,9 @@ pub struct EnhanceSettings {
     pub contrast: f32,   // 0.5..2 (1 neutro)
     pub saturation: f32, // 0..3 (1 neutro)
     pub gamma: f32,      // 0.5..2 (1 neutro)
+    pub dehalo: f32,     // 0..1 quitar halos claros (antes de la IA)
+    pub detail: f32,     // 0..1 recuperar detalle / contraste local (después de la IA)
+    pub recover_original: f32, // 0..1 mezclar el original con el resultado de la IA
 }
 
 impl Default for EnhanceSettings {
@@ -47,6 +52,9 @@ impl Default for EnhanceSettings {
             contrast: 1.0,
             saturation: 1.0,
             gamma: 1.0,
+            dehalo: 0.0,
+            detail: 0.0,
+            recover_original: 0.0,
         }
     }
 }
@@ -60,7 +68,7 @@ pub struct InterpSettings {
 
 impl Default for InterpSettings {
     fn default() -> Self {
-        InterpSettings { model: "rife-v4.6".into(), multiplier: 2, scene_threshold: 20 }
+        InterpSettings { model: "rife-v4.6".into(), multiplier: 2, scene_threshold: 10 }
     }
 }
 
@@ -155,6 +163,10 @@ pub fn post_filters(s: &EnhanceSettings, src: (u32, u32), ai: (u32, u32)) -> Str
     let (tw, th) = target_size(s.scale, src);
     if (tw, th) != ai {
         f.push(format!("scale={tw}:{th}:flags=lanczos"));
+    }
+    if s.detail > 0.0 {
+        // contraste local de radio grande: realza textura y detalle sin afilar los bordes
+        f.push(format!("unsharp=13:13:{:.2}:3:3:0", s.detail * 0.8));
     }
     if s.sharpen > 0.0 {
         f.push(format!("unsharp=5:5:{:.2}:5:5:{:.2}", s.sharpen, s.sharpen * 0.4));
@@ -253,6 +265,20 @@ mod tests {
         assert!(post.contains("deband=1thr=0.0250"));
         assert!(post.contains("eq=brightness=0.000:contrast=1.000:saturation=1.200:gamma=1.000"));
         assert!(post.ends_with("noise=alls=6.0:allf=t"));
+    }
+
+    #[test]
+    fn detail_slider_adds_local_contrast() {
+        let s = EnhanceSettings { detail: 0.5, ..Default::default() };
+        assert_eq!(post_filters(&s, (1280, 720), (1280, 720)), "unsharp=13:13:0.40:3:3:0");
+    }
+
+    #[test]
+    fn old_presets_without_new_fields_still_load() {
+        let old = r#"{"model":"animejanai-v3","scale":"Keep","denoise":1.0,"deblock":0.0,"sharpen":0.4,
+            "deband":0.0,"grain":0.0,"brightness":0.0,"contrast":1.0,"saturation":1.0,"gamma":1.0}"#;
+        let s: EnhanceSettings = serde_json::from_str(old).unwrap();
+        assert_eq!((s.denoise, s.dehalo, s.detail, s.recover_original), (1.0, 0.0, 0.0, 0.0));
     }
 
     #[test]
