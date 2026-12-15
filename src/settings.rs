@@ -138,6 +138,14 @@ pub fn target_size(scale: ScaleMode, src: (u32, u32)) -> (u32, u32) {
     }
 }
 
+/// ¿Supera lo que la mayoría de decodificadores por hardware leen bien (H.264 nivel 5.2)?
+/// Por encima, reproductores con aceleración (la RX 7600, celulares, TikTok) muestran bloques
+/// corruptos aunque el archivo esté perfecto.
+pub fn too_heavy_for_playback(w: u32, h: u32, fps: f64) -> bool {
+    let mbs = (w.div_ceil(16) * h.div_ceil(16)) as f64;
+    mbs > 36_864.0 || mbs * fps > 2_073_600.0
+}
+
 fn join(filters: Vec<String>) -> String {
     filters.into_iter().filter(|f| !f.is_empty()).collect::<Vec<_>>().join(",")
 }
@@ -279,6 +287,16 @@ mod tests {
             "deband":0.0,"grain":0.0,"brightness":0.0,"contrast":1.0,"saturation":1.0,"gamma":1.0}"#;
         let s: EnhanceSettings = serde_json::from_str(old).unwrap();
         assert_eq!((s.denoise, s.dehalo, s.detail, s.recover_original), (1.0, 0.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn heavy_outputs_are_detected() {
+        assert!(!too_heavy_for_playback(1080, 1200, 60.0));
+        assert!(!too_heavy_for_playback(2160, 2400, 60.0));
+        assert!(!too_heavy_for_playback(3840, 2160, 60.0));
+        assert!(too_heavy_for_playback(2160, 2400, 120.0)); // el vídeo de Kanna que salía con bloques
+        assert!(too_heavy_for_playback(3840, 2160, 120.0));
+        assert!(too_heavy_for_playback(7680, 4320, 30.0));
     }
 
     #[test]

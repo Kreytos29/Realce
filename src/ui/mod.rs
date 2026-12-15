@@ -7,7 +7,7 @@ use crate::pipeline::{self, Job, JobKind, VideoInfo};
 use crate::queue::{Queue, Status};
 use crate::settings::{
     config_dir, factory_presets, load_presets_from, save_presets_to, Codec, EnhanceSettings, ExportSettings,
-    InterpSettings, Preset, ScaleMode, RIFE_MODELS,
+    InterpSettings, Preset, ScaleMode, RIFE_MODELS, target_size, too_heavy_for_playback,
 };
 use adw::prelude::*;
 use compare::Compare;
@@ -738,6 +738,36 @@ fn new_row(st: &Rc<App>, group: &adw::PreferencesGroup, id: u64, job: &Job) -> R
 }
 
 fn add_job(st: &Rc<App>, kind: JobKind) -> bool {
+    let Some((_, info)) = st.video.borrow().clone() else { return false };
+    let (w, h) = if kind == JobKind::Interpolate {
+        (info.width, info.height)
+    } else {
+        target_size(st.enhance.borrow().scale, (info.width, info.height))
+    };
+    let fps = if kind == JobKind::Enhance { info.fps } else { info.fps * st.interp.borrow().multiplier as f64 };
+    if !too_heavy_for_playback(w, h, fps) {
+        return add_job_now(st, kind);
+    }
+    let dialog = adw::AlertDialog::new(Some("Vídeo demasiado pesado"),
+        Some(&format!("Saldría a {w}×{h} a {fps:.0} fps. Es tan pesado que la mayoría de reproductores, \
+celulares y TikTok lo muestran con bloques y fallos, aunque el archivo esté bien.\n\n\
+Para TikTok: deja el tamaño original y no uses «Fluido» en un edit que ya va a 60 fps.")));
+    dialog.add_response("cancelar", "Cambiar ajustes");
+    dialog.add_response("igual", "Crear igual");
+    dialog.set_default_response(Some("cancelar"));
+    dialog.set_close_response("cancelar");
+    dialog.set_response_appearance("igual", adw::ResponseAppearance::Destructive);
+    let st2 = st.clone();
+    dialog.connect_response(None, move |_, r| {
+        if r == "igual" {
+            add_job_now(&st2, kind);
+        }
+    });
+    dialog.present(Some(&st.toasts));
+    false
+}
+
+fn add_job_now(st: &Rc<App>, kind: JobKind) -> bool {
     let Some((path, _)) = st.video.borrow().clone() else { return false };
     let export = st.export.borrow().clone();
     let job = Job { kind, output: pipeline::output_path(&path, &export, kind), input: path,
